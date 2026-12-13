@@ -6,14 +6,20 @@ struct ConversationDestination: View {
     let close: () -> Void
     @State private var createdID: Int?
     @State private var startingNew = false
+    @State private var draftVersion = 0
     var body: some View {
         if let id = createdID ?? (startingNew ? nil : initialID) {
-            ChatScreen(client: client, initialID: id, close: close, onStartNew: { createdID = nil; startingNew = true }).id(id)
+            ChatScreen(client: client, initialID: id, close: close, onStartNew: startNew).id(id)
         } else if client.preChatOptions != nil {
             PreChatView(client: client, close: close) { createdID = $0 }
         } else {
-            ChatScreen(client: client, initialID: nil, close: close)
+            ChatScreen(client: client, initialID: nil, close: close, onStartNew: startNew).id(draftVersion)
         }
+    }
+    private func startNew() {
+        createdID = nil
+        startingNew = true
+        draftVersion += 1
     }
 }
 struct PreChatView: View {

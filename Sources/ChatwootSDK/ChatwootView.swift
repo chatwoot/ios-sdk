@@ -108,7 +108,7 @@ struct ChatScreen: View {
     @State private var photo: PhotosPickerItem?
     @State private var attachment: (Data, String, String)?
     @Environment(\.scenePhase) private var scenePhase
-    private var canReply: Bool { client.allowRepliesAfterResolved || client.currentConversation?.status != "resolved" }
+    private var canReply: Bool { conversationID == nil || client.allowRepliesAfterResolved || client.currentConversation?.status != "resolved" }
     private func isGrouped(_ index: Int, with other: Int) -> Bool {
         guard messages.indices.contains(other) else { return false }
         let a = messages[index], b = messages[other]
