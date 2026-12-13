@@ -15,8 +15,7 @@ public struct ChatwootConversation: Decodable, Identifiable {
     public let id: Int
     public let status: String
     public let unreadCount: Int?
-    public let lastActivityAt: Double?
-    public let lastMessage: ChatwootMessage?
+    public let inboxId: Int
 }
 public struct ChatwootMessage: Decodable, Identifiable {
     public let id: Int

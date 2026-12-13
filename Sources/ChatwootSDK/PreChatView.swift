@@ -5,11 +5,12 @@ struct ConversationDestination: View {
     let initialID: Int?
     let close: () -> Void
     @State private var createdID: Int?
+    @State private var startingNew = false
     var body: some View {
-        if let id = initialID ?? createdID {
-            ChatScreen(client: client, initialID: id, close: close)
+        if let id = createdID ?? (startingNew ? nil : initialID) {
+            ChatScreen(client: client, initialID: id, close: close, onStartNew: { createdID = nil; startingNew = true }).id(id)
         } else if client.preChatOptions != nil {
-            PreChatView(client: client) { createdID = $0 }
+            PreChatView(client: client, close: close) { createdID = $0 }
         } else {
             ChatScreen(client: client, initialID: nil, close: close)
         }
@@ -17,8 +18,8 @@ struct ConversationDestination: View {
 }
 struct PreChatView: View {
     @ObservedObject var client: ChatwootClient
+    let close: () -> Void
     let onCreated: (Int) -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
     @State private var message = ""
     @State private var submitted = false
@@ -61,7 +62,7 @@ struct PreChatView: View {
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack {
-                    Button { dismiss() } label: { HStack(spacing: 6) { DesignIcon(name: "cw-back"); Text("Back").font(ChatStyle.font(14)) }.frame(minHeight: 44) }
+                    Button(action: close) { HStack(spacing: 6) { DesignIcon(name: "cw-close"); Text("Close").font(ChatStyle.font(14)) }.frame(minHeight: 44) }
                     Spacer()
                 }.buttonStyle(.plain).foregroundStyle(ChatStyle.primary).padding(.horizontal, 20).padding(.top, 8).background(ChatStyle.background)
             }

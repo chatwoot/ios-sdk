@@ -4,7 +4,7 @@ import Combine
 @MainActor
 public final class ChatwootClient: ObservableObject {
     public let configuration: ChatwootConfiguration
-    @Published public private(set) var conversations: [ChatwootConversation] = []
+    @Published public private(set) var currentConversation: ChatwootConversation?
     @Published public private(set) var title = "Support"
     @Published public private(set) var color = "#2781f6"
     @Published public private(set) var connected = false
@@ -25,9 +25,7 @@ public final class ChatwootClient: ObservableObject {
     private var pubsubToken: String?
     private var socket: URLSessionWebSocketTask?
     private var listener: Task<Void, Never>?
-    private var conversationPage = 0
     private var started = false
-    @Published public private(set) var hasMoreConversations = true
     private let decoder: JSONDecoder = { let d = JSONDecoder(); d.keyDecodingStrategy = .convertFromSnakeCase; return d }()
     private var key: String { configuration.baseURL.absoluteString + "|" + configuration.sdkAppID }
 
@@ -83,29 +81,19 @@ public final class ChatwootClient: ObservableObject {
         preChatOptions = config.websiteChannelConfig.preChatFormEnabled ? config.websiteChannelConfig.preChatFormOptions : nil
         enabledFeatures = config.websiteChannelConfig.enabledFeatures ?? []
         replyTimeText = ["in_a_few_minutes": "Typically replies in a few minutes", "in_a_few_hours": "Typically replies in a few hours", "in_a_day": "Typically replies in a day"][config.websiteChannelConfig.replyTime ?? ""]
-        try await refreshConversations()
+        try await refreshConversation()
         connected = true
         resume()
     }
 
-    public func refreshConversations(loadMore: Bool = false) async throws {
-        if loadMore && !hasMoreConversations { return }
-        let page = loadMore ? conversationPage + 1 : 1
-        let data = try await request("conversations/list", query: [.init(name: "page", value: String(page))])
-        struct ConversationList: Decodable {
-            let payload: [ChatwootConversation]
-            let meta: Meta
-            struct Meta: Decodable { let hasNextPage: Bool; let unreadCount: Int }
-        }
-        let list = try decoder.decode(ConversationList.self, from: data)
-        if loadMore { conversations += list.payload.filter { item in !conversations.contains(where: { $0.id == item.id }) } }
-        else { conversations = list.payload }
-        conversationPage = page
-        hasMoreConversations = list.meta.hasNextPage
-        unreadCount = list.meta.unreadCount
+    public func refreshConversation() async throws {
+        let data = try await request("conversations")
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        currentConversation = object?["id"] == nil ? nil : try decoder.decode(ChatwootConversation.self, from: data)
+        unreadCount = currentConversation?.unreadCount ?? 0
     }
     public func messages(conversationID: Int, before: Int? = nil) async throws -> [ChatwootMessage] {
-        var query = [URLQueryItem(name: "conversation_id", value: String(conversationID))]
+        var query: [URLQueryItem] = []
         if let before { query.append(URLQueryItem(name: "before", value: String(before))) }
         struct Messages: Decodable {
             struct Meta: Decodable { let agentLastSeenAt: Double? }
@@ -133,7 +121,7 @@ public final class ChatwootClient: ObservableObject {
         let id = try decoder.decode(Created.self, from: data).id
         // Refresh the contact details so subsequent forms can omit known standard fields.
         if let data = try? await request("config", method: "POST", body: [:]), let config = try? decoder.decode(ConfigResponse.self, from: data) { knownContact = config.contact }
-        try? await refreshConversations()
+        try? await refreshConversation()
         return id
     }
     public func send(_ content: String, conversationID: Int?) async throws -> Int {
@@ -141,7 +129,7 @@ public final class ChatwootClient: ObservableObject {
         if conversationID == nil, preChatOptions != nil { return try await startConversation(message: content, preChatValues: [:]) }
         let message: [String: Any] = ["content": content, "timestamp": Int(Date().timeIntervalSince1970)]
         if let conversationID {
-            _ = try await request("messages", method: "POST", query: [.init(name: "conversation_id", value: String(conversationID))], body: ["message": message])
+            _ = try await request("messages", method: "POST", body: ["message": message])
             return conversationID
         }
         let data = try await request("conversations", method: "POST", body: ["message": message])
@@ -149,15 +137,15 @@ public final class ChatwootClient: ObservableObject {
         return try decoder.decode(Created.self, from: data).id
     }
     public func upload(_ data: Data, filename: String, mimeType: String, conversationID: Int) async throws {
-        _ = try await request("messages", method: "POST", query: [.init(name: "conversation_id", value: String(conversationID))], upload: (data, filename, mimeType))
+        _ = try await request("messages", method: "POST", upload: (data, filename, mimeType))
     }
     public func submitEmail(_ email: String, messageID: Int) async throws {
         try await connect()
         _ = try await request("messages/\(messageID)", method: "PATCH", body: ["contact": ["email": email]])
     }
     public func markRead(_ id: Int) async throws {
-        _ = try await request("conversations/update_last_seen", method: "POST", query: [.init(name: "conversation_id", value: String(id))], body: [:])
-        try await refreshConversations()
+        _ = try await request("conversations/update_last_seen", method: "POST", body: [:])
+        try await refreshConversation()
     }
     public func identify(identifier: String, signature: String, name: String, email: String? = nil) async throws {
         guard !identifier.isEmpty, !signature.isEmpty else { throw ChatwootError.message("A customer identifier and backend-generated signature are required.") }
@@ -173,7 +161,7 @@ public final class ChatwootClient: ObservableObject {
         struct Identity: Decodable { let widgetAuthToken: String? }
         if let token = try decoder.decode(Identity.self, from: data).widgetAuthToken { session?.token = token }
         try SessionStore.save(session, key: key)
-        pause(); sessionVersion += 1; connected = false; conversations = []; pendingConversationID = nil
+        pause(); sessionVersion += 1; connected = false; currentConversation = nil; pendingConversationID = nil
         try await connect()
         revision += 1
     }
@@ -189,11 +177,9 @@ public final class ChatwootClient: ObservableObject {
     @discardableResult public func handleNotification(_ userInfo: [AnyHashable: Any]) async throws -> Bool {
         guard let payload = userInfo["chatwoot"] as? [String: Any], let id = payload["conversation_id"] as? Int, let inbox = payload["inbox_id"] as? Int else { return false }
         try await connect()
-        // Verify ownership and inbox before exposing or navigating to this conversation.
-        let data = try await request("conversations", query: [.init(name: "conversation_id", value: String(id))])
-        struct NotificationConversation: Decodable { let inboxId: Int }
-        let conversation = try decoder.decode(NotificationConversation.self, from: data)
-        guard conversation.inboxId == inbox else { return false }
+        try await refreshConversation()
+        guard let conversation = currentConversation,
+              conversation.id == id, conversation.inboxId == inbox else { return false }
         pendingConversationID = id
         return true
     }
@@ -203,7 +189,7 @@ public final class ChatwootClient: ObservableObject {
         if session == nil { session = try SessionStore.load(key) }
         if let id = session?.deviceID { _ = try await request("sdk_push_devices/\(id)", method: "DELETE") }
         try SessionStore.save(nil, key: key)
-        pause(); sessionVersion += 1; connectionTask?.cancel(); connectionTask = nil; session = nil; conversations = []; conversationPage = 0; connected = false; unreadCount = 0; pendingConversationID = nil
+        pause(); sessionVersion += 1; connectionTask?.cancel(); connectionTask = nil; session = nil; currentConversation = nil; connected = false; unreadCount = 0; pendingConversationID = nil
         revision += 1
     }
     public func pause() { started = false; listener?.cancel(); listener = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil }
@@ -221,7 +207,7 @@ public final class ChatwootClient: ObservableObject {
                     let identifier = String(data: try JSONSerialization.data(withJSONObject: ["channel": "RoomChannel", "pubsub_token": pubsubToken]), encoding: .utf8)!
                     let subscription = try JSONSerialization.data(withJSONObject: ["command": "subscribe", "identifier": identifier])
                     try await socket.send(.string(String(decoding: subscription, as: UTF8.self)))
-                    try await self.refreshConversations(); self.revision += 1; self.connectionError = nil
+                    try await self.refreshConversation(); self.revision += 1; self.connectionError = nil
                     while !Task.isCancelled {
                         let packet = try await socket.receive()
                         let bytes: Data
@@ -229,7 +215,7 @@ public final class ChatwootClient: ObservableObject {
                         let json = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any]
                         if let event = json?["message"] as? [String: Any], let name = event["event"] as? String, ["message.created", "message.updated", "conversation.status_changed"].contains(name) {
                             self.revision += 1
-                            try await self.refreshConversations()
+                            try await self.refreshConversation()
                         }
                     }
                 } catch {

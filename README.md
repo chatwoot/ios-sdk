@@ -1,12 +1,12 @@
 # Chatwoot iOS SDK
 
-Add native customer support chat to your iOS app. The SDK connects to a Chatwoot Mobile app inbox and provides a ready-to-use conversation list, chat screen, and pre-chat form.
+Add native customer support chat to your iOS app. The SDK connects to a Chatwoot Mobile app inbox and provides a ready-to-use chat screen and pre-chat form.
 
 > **Preview:** This SDK is under development and has not been released.
 
 ## Features
 
-- Multiple conversations, message history, and unread counts.
+- One current conversation, message history, and an unread indicator.
 - Text messages, basic Markdown, images, and file attachments.
 - Live replies and automatic updates while support is open.
 - Pre-chat forms using the Mobile app inbox’s configured fields and validation.
@@ -100,6 +100,12 @@ For device builds, configure your own signing team and Bundle ID. Keep normal Xc
 
 ## Screenshots
 
-| Conversations | Chat | Dark mode |
-| --- | --- | --- |
-| ![Conversations](docs/screenshots/conversations.png) | ![Chat](docs/screenshots/chat.png) | ![Dark mode](docs/screenshots/chat-dark.png) |
+![Chat](docs/screenshots/chat.png)
+
+![Dark mode](docs/screenshots/chat-dark.png)
+
+## Conversation scope
+
+This preview opens the current customer conversation directly. Multiple conversations, a conversation list, and switching between threads are deferred. Existing history is preserved on the server. Replies follow the inbox setting for messages after resolution. When replies to a resolved conversation are disabled, customers can start a replacement conversation, as in the widget; they cannot browse older threads.
+
+Notification taps only open support when the notification matches the current conversation and inbox. `getUnreadCount()` in React Native returns 0 or 1 for the current conversation. The backend does not require widget PR #16002.

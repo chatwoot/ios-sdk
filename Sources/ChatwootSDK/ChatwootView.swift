@@ -6,58 +6,36 @@ public struct ChatwootView: View {
     @ObservedObject private var client: ChatwootClient
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var path: [Int] = []
     @State private var error: String?
     @State private var loading = true
     public init(client: ChatwootClient) { self.client = client }
     public var body: some View {
-        NavigationStack(path: $path) {
-            ScrollView {
-                LazyVStack(spacing: 16) {
-                    if loading { ProgressView("Loading conversations…").padding(40) }
-                    if let error { ErrorNotice(text: error) { Task { await load() } } }
-                    ForEach(client.conversations) { conversation in
-                        Button { path.append(conversation.id) } label: { ConversationRow(conversation: conversation, title: client.title) }
-                            .buttonStyle(.plain)
-                    }
-                    if client.hasMoreConversations && !client.conversations.isEmpty {
-                        Button("Load older conversations") { Task { do { try await client.refreshConversations(loadMore: true) } catch { self.error = error.localizedDescription } } }.font(ChatStyle.font(12))
-                    }
-                }.padding(.horizontal, 20).padding(.vertical, 24)
+        NavigationStack {
+            if loading {
+                ProgressView("Connecting…")
+            } else if let error {
+                ErrorNotice(text: error) { Task { await load() } }
+            } else {
+                ConversationDestination(client: client, initialID: client.currentConversation?.id, close: { dismiss() })
             }
-            .background(ChatStyle.background)
-            .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) { ChatHeader(title: "Messages", subtitle: client.replyTimeText, close: { dismiss() }) }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 20) {
-                    Button { path.append(0) } label: {
-                        HStack(spacing: 8) {
-                            Text("Start a new conversation").font(ChatStyle.buttonFont).tracking(-0.28).frame(minHeight: 21)
-                            DesignIcon(name: "cw-next")
-                        }
-                            .padding(.horizontal, 16).frame(maxWidth: .infinity).frame(minHeight: 48)
-                            .foregroundStyle(Color(hex: client.color).contrastingText)
-                            .background(Color(hex: client.color), in: RoundedRectangle(cornerRadius: 12))
-                    }.buttonStyle(.plain).disabled(!client.connected)
-                    if !client.hideBranding { Branding() }
-                }.padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12).background(ChatStyle.background)
-            }
-            .navigationDestination(for: Int.self) { id in ConversationDestination(client: client, initialID: id == 0 ? nil : id, close: { dismiss() }) }
         }
         .id(client.sessionVersion)
         .task { await load() }
-        .onChange(of: client.pendingConversationID) { _, id in if let id { path = [id]; client.consumeNotification() } }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { client.resume() } else { client.pause() } }
+        .onChange(of: client.pendingConversationID) { _, _ in client.consumeNotification() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { client.resume() } else { client.pause() }
+        }
         .onDisappear { client.pause() }
     }
     private func load() async {
-        loading = true; error = nil
+        loading = true
+        error = nil
         defer { loading = false }
         do {
             try await client.connect()
+            try await client.refreshConversation()
             client.resume()
-            if let id = client.pendingConversationID { path = [id]; client.consumeNotification() }
-            else if client.conversations.isEmpty && path.isEmpty { path = [0] }
+            client.consumeNotification()
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -79,46 +57,6 @@ private struct ChatHeader: View {
         }.buttonStyle(.plain).foregroundStyle(ChatStyle.secondary)
             .padding(.horizontal, 8).padding(.vertical, 14).frame(minHeight: 85).background(ChatStyle.surface)
             .overlay(alignment: .bottom) { ChatStyle.border.frame(height: 0.5) }
-    }
-}
-private struct ConversationRow: View {
-    let conversation: ChatwootConversation
-    let title: String
-    private var senderName: String { conversation.lastMessage?.messageType == 0 ? title : conversation.lastMessage?.sender?.name ?? title }
-    private var preview: String {
-        guard let message = conversation.lastMessage else { return "Start a conversation" }
-        let text = message.content?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (text?.isEmpty == false ? text : nil) ?? "Attachment"
-    }
-    var body: some View {
-        HStack(spacing: 12) {
-            Avatar(url: conversation.lastMessage?.messageType == 0 ? nil : conversation.lastMessage?.sender?.avatarUrl ?? conversation.lastMessage?.sender?.thumbnail, name: senderName)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(senderName).font(ChatStyle.font(14, medium: true)).foregroundStyle(ChatStyle.primary).lineLimit(1).frame(minHeight: 21)
-                    Spacer(minLength: 4)
-                    if let date = conversation.lastMessage?.createdAt ?? conversation.lastActivityAt {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            Text(ChatStyle.relativeTime(date, now: context.date)).font(ChatStyle.font(12)).foregroundStyle(ChatStyle.secondary).fixedSize()
-                        }
-                    }
-                }
-                HStack(spacing: 6) {
-                    HStack(spacing: 2) {
-                        if conversation.lastMessage?.messageType == 0 { DesignIcon(name: "cw-reply") }
-                        Text(preview).font(ChatStyle.font(14)).lineLimit(1)
-                    }.foregroundStyle(ChatStyle.secondary).frame(minHeight: 21).frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel((conversation.lastMessage?.messageType == 0 ? "You: " : "") + preview)
-                    if let count = conversation.unreadCount, count > 0 {
-                        Text(count > 99 ? "99+" : String(count)).font(ChatStyle.font(10, medium: true)).foregroundStyle(.white)
-                            .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16).background(ChatStyle.unread, in: Capsule())
-                    }
-                }
-            }
-        }.padding(16).background(ChatStyle.surface, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(ChatStyle.border, lineWidth: 0.75))
-            .accessibilityElement(children: .combine)
     }
 }
 private struct Avatar: View {
@@ -155,7 +93,7 @@ struct ChatScreen: View {
     @ObservedObject var client: ChatwootClient
     let initialID: Int?
     let close: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    var onStartNew: () -> Void = {}
     @State private var conversationID: Int?
     @State private var messages: [ChatwootMessage] = []
     @State private var draft = ""
@@ -170,7 +108,7 @@ struct ChatScreen: View {
     @State private var photo: PhotosPickerItem?
     @State private var attachment: (Data, String, String)?
     @Environment(\.scenePhase) private var scenePhase
-    private var canReply: Bool { client.allowRepliesAfterResolved || client.conversations.first(where: { $0.id == conversationID })?.status != "resolved" }
+    private var canReply: Bool { client.allowRepliesAfterResolved || client.currentConversation?.status != "resolved" }
     private func isGrouped(_ index: Int, with other: Int) -> Bool {
         guard messages.indices.contains(other) else { return false }
         let a = messages[index], b = messages[other]
@@ -205,7 +143,7 @@ struct ChatScreen: View {
         }
         .background(ChatStyle.background)
         .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top, spacing: 0) { ChatHeader(title: client.title, subtitle: client.replyTimeText, back: { dismiss() }, close: close) }
+        .safeAreaInset(edge: .top, spacing: 0) { ChatHeader(title: client.title, subtitle: client.replyTimeText, close: close) }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .task { conversationID = initialID; await load() }
         .onChange(of: client.revision) { _, _ in Task { await load() } }
@@ -258,7 +196,7 @@ struct ChatScreen: View {
                     }
                 }.foregroundStyle(ChatStyle.secondary).buttonStyle(.plain).padding(.trailing, 4)
                     .background(ChatStyle.input, in: RoundedRectangle(cornerRadius: 10))
-            } else { Text("This conversation is resolved. Start a new conversation for more help.").font(ChatStyle.font(12)).foregroundStyle(ChatStyle.secondary) }
+            } else { Button("Start a new conversation", action: onStartNew).font(ChatStyle.buttonFont) }
             if !client.hideBranding { Branding() }
         }.padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 16).background(LinearGradient(stops: [.init(color: ChatStyle.background.opacity(0), location: 0), .init(color: ChatStyle.background, location: 0.35)], startPoint: .top, endPoint: .bottom))
     }
@@ -287,7 +225,7 @@ struct ChatScreen: View {
             if !content.isEmpty { conversationID = try await client.send(content, conversationID: conversationID); draft = "" }
             if let attachment, let id = conversationID { try await client.upload(attachment.0, filename: attachment.1, mimeType: attachment.2, conversationID: id); self.attachment = nil; photo = nil }
             await load()
-            try await client.refreshConversations()
+            try await client.refreshConversation()
         } catch { sendError = error.localizedDescription }
     }
 }
